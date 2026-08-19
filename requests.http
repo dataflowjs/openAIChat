@@ -1,0 +1,46 @@
+### 0. Health Check
+GET http://localhost:3000/health
+
+###
+
+### 1. Pricing Rates
+GET http://localhost:3000/pricing
+
+###
+
+### 2. Create a new chat session
+# @name createSession
+POST http://localhost:3000/sessions
+Content-Type: application/json
+
+{
+  "model": "gpt-4o-mini",
+  "title": "OpenAI Assistant Demo",
+  "system_prompt": "You are a concise, helpful assistant."
+}
+
+###
+
+### 3. Send first user message
+@sessionId = {{createSession.response.body.id}}
+POST http://localhost:3000/sessions/{{sessionId}}/messages
+Content-Type: application/json
+
+{
+  "content": "Привіт! Назви 3 основні переваги використання Node.js."
+}
+
+###
+
+### 4. Send follow-up message (testing context retention)
+POST http://localhost:3000/sessions/{{sessionId}}/messages
+Content-Type: application/json
+
+{
+  "content": "Поясни детальніше першу перевагу, яку ти щойно назвав."
+}
+
+###
+
+### 5. Get Session details with complete history and total accumulated cost
+GET http://localhost:3000/sessions/{{sessionId}}
