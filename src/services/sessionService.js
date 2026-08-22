@@ -19,8 +19,8 @@ async function createSession({ model, title, system_prompt } = {}) {
   const systemPrompt = system_prompt || null;
 
   await db.run(
-    `INSERT INTO sessions (id, title, model, system_prompt, total_prompt_tokens, total_completion_tokens, total_tokens, total_cost)
-     VALUES (?, ?, ?, ?, 0, 0, 0, 0.0)`,
+    `INSERT INTO sessions (id, title, model, system_prompt, context_iteration, total_prompt_tokens, total_completion_tokens, total_tokens, total_cost)
+     VALUES (?, ?, ?, ?, 1, 0, 0, 0, 0.0)`,
     [id, defaultTitle, selectedModel, systemPrompt]
   );
 
@@ -35,7 +35,7 @@ async function createSession({ model, title, system_prompt } = {}) {
  */
 async function getSessionById(sessionId) {
   const session = await db.get(
-    `SELECT id, title, model, system_prompt, total_prompt_tokens, total_completion_tokens, total_tokens, total_cost, created_at, updated_at
+    `SELECT id, title, model, system_prompt, context_iteration, total_prompt_tokens, total_completion_tokens, total_tokens, total_cost, created_at, updated_at
      FROM sessions WHERE id = ?`,
     [sessionId]
   );
@@ -43,7 +43,8 @@ async function getSessionById(sessionId) {
 }
 
 /**
- * Retrieves a session along with its entire message history and accumulated cost.
+ * Retrieves a session along with its active context message history and accumulated cost.
+ * Messages from previous iterations (before reset) are excluded from the active history.
  * 
  * @param {string} sessionId
  * @returns {Promise<Object|null>}
@@ -52,12 +53,14 @@ async function getSessionWithHistory(sessionId) {
   const session = await getSessionById(sessionId);
   if (!session) return null;
 
+  const currentIteration = session.context_iteration || 1;
+
   const messages = await db.all(
-    `SELECT id, session_id, role, content, prompt_tokens, completion_tokens, total_tokens, cost, created_at
+    `SELECT id, session_id, context_iteration, model, role, content, prompt_tokens, completion_tokens, total_tokens, cost, created_at
      FROM messages
-     WHERE session_id = ?
+     WHERE session_id = ? AND context_iteration = ?
      ORDER BY created_at ASC`,
-    [sessionId]
+    [sessionId, currentIteration]
   );
 
   return {
@@ -68,14 +71,13 @@ async function getSessionWithHistory(sessionId) {
 }
 
 /**
- * Sends a message in a session, gets OpenAI completion with full context history,
- * stores tokens & calculated cost, and updates the session statistics.
+ * Resets a session's active context.
+ * Session ID stays the same, context_iteration increments, and active counters reset to 0.
  * 
  * @param {string} sessionId
- * @param {string} userContent
- * @returns {Promise<{ message: Object, usage: Object, session_totals: Object }>}
+ * @returns {Promise<Object>} Updated session
  */
-async function sendMessage(sessionId, userContent) {
+async function resetSession(sessionId) {
   const session = await getSessionById(sessionId);
   if (!session) {
     const error = new Error(`Session with ID '${sessionId}' not found.`);
@@ -83,10 +85,47 @@ async function sendMessage(sessionId, userContent) {
     throw error;
   }
 
-  // 1. Fetch previous message history for context
+  const nextIteration = (session.context_iteration || 1) + 1;
+
+  await db.run(
+    `UPDATE sessions
+     SET context_iteration = ?,
+         total_prompt_tokens = 0,
+         total_completion_tokens = 0,
+         total_tokens = 0,
+         total_cost = 0.0,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?`,
+    [nextIteration, sessionId]
+  );
+
+  return getSessionWithHistory(sessionId);
+}
+
+/**
+ * Sends a message in a session, gets OpenAI completion with active context history,
+ * stores tokens & calculated cost according to the actual model used, and updates the session statistics.
+ * 
+ * @param {string} sessionId
+ * @param {string} userContent
+ * @param {string} [overrideModel] - Optional specific model to use for this message
+ * @returns {Promise<{ message: Object, usage: Object, session_totals: Object }>}
+ */
+async function sendMessage(sessionId, userContent, overrideModel = null) {
+  const session = await getSessionById(sessionId);
+  if (!session) {
+    const error = new Error(`Session with ID '${sessionId}' not found.`);
+    error.status = 404;
+    throw error;
+  }
+
+  const effectiveModel = overrideModel || session.model || process.env.DEFAULT_MODEL || 'gpt-4o-mini';
+  const currentIteration = session.context_iteration || 1;
+
+  // 1. Fetch previous message history for active context iteration only
   const history = await db.all(
-    `SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at ASC`,
-    [sessionId]
+    `SELECT role, content FROM messages WHERE session_id = ? AND context_iteration = ? ORDER BY created_at ASC`,
+    [sessionId, currentIteration]
   );
 
   // 2. Build the OpenAI messages array
@@ -114,36 +153,38 @@ async function sendMessage(sessionId, userContent) {
     content: userContent,
   });
 
-  // 3. Call OpenAI Chat Completions API
-  const completion = await openaiService.generateChatCompletion(session.model, openaiMessages);
+  // 3. Call OpenAI Chat Completions API with the effective model
+  const completion = await openaiService.generateChatCompletion(effectiveModel, openaiMessages);
   const assistantContent = completion.content;
   const usage = completion.usage;
 
-  // 4. Calculate cost based on model and token counts
+  // 4. Calculate cost based on the specific model used and token counts
   const costBreakdown = pricingService.calculateCost(
-    session.model,
+    effectiveModel,
     usage.prompt_tokens,
     usage.completion_tokens
   );
 
-  // 5. Store user message and assistant message in SQLite
+  // 5. Store user message and assistant message in SQLite with iteration and model metadata
   const userMsgId = crypto.randomUUID();
   const assistantMsgId = crypto.randomUUID();
 
-  // Save user message (usage & cost are attributed to the assistant response cycle)
+  // Save user message
   await db.run(
-    `INSERT INTO messages (id, session_id, role, content, prompt_tokens, completion_tokens, total_tokens, cost)
-     VALUES (?, ?, 'user', ?, 0, 0, 0, 0.0)`,
-    [userMsgId, sessionId, userContent]
+    `INSERT INTO messages (id, session_id, context_iteration, model, role, content, prompt_tokens, completion_tokens, total_tokens, cost)
+     VALUES (?, ?, ?, ?, 'user', ?, 0, 0, 0, 0.0)`,
+    [userMsgId, sessionId, currentIteration, effectiveModel, userContent]
   );
 
-  // Save assistant message with usage and cost
+  // Save assistant message with usage and model-specific cost
   await db.run(
-    `INSERT INTO messages (id, session_id, role, content, prompt_tokens, completion_tokens, total_tokens, cost)
-     VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages (id, session_id, context_iteration, model, role, content, prompt_tokens, completion_tokens, total_tokens, cost)
+     VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?, ?, ?)`,
     [
       assistantMsgId,
       sessionId,
+      currentIteration,
+      effectiveModel,
       assistantContent,
       usage.prompt_tokens,
       usage.completion_tokens,
@@ -177,11 +218,14 @@ async function sendMessage(sessionId, userContent) {
     message: {
       id: assistantMsgId,
       session_id: sessionId,
+      context_iteration: currentIteration,
+      model: effectiveModel,
       role: 'assistant',
       content: assistantContent,
       created_at: new Date().toISOString(),
     },
     usage: {
+      model: effectiveModel,
       prompt_tokens: usage.prompt_tokens,
       completion_tokens: usage.completion_tokens,
       total_tokens: usage.total_tokens,
@@ -190,6 +234,7 @@ async function sendMessage(sessionId, userContent) {
       completion_cost: costBreakdown.completionCost,
     },
     session_totals: {
+      context_iteration: currentIteration,
       total_prompt_tokens: updatedSession.total_prompt_tokens,
       total_completion_tokens: updatedSession.total_completion_tokens,
       total_tokens: updatedSession.total_tokens,
@@ -202,5 +247,6 @@ module.exports = {
   createSession,
   getSessionById,
   getSessionWithHistory,
+  resetSession,
   sendMessage,
 };

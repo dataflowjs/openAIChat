@@ -12,11 +12,19 @@ router.post('/sessions', async (req, res, next) => {
   try {
     const { model, title, system_prompt } = req.body || {};
 
-    if (model && typeof model !== 'string') {
-      return res.status(400).json({
-        error: 'ValidationError',
-        message: 'Field "model" must be a string.',
-      });
+    if (model) {
+      if (typeof model !== 'string') {
+        return res.status(400).json({
+          error: 'ValidationError',
+          message: 'Field "model" must be a string.',
+        });
+      }
+      if (!pricingService.isModelSupported(model)) {
+        return res.status(400).json({
+          error: 'UnsupportedModelError',
+          message: `Model '${model}' is not supported. Supported models: ${pricingService.getSupportedModels().join(', ')}`,
+        });
+      }
     }
 
     if (title && typeof title !== 'string') {
@@ -42,7 +50,7 @@ router.post('/sessions', async (req, res, next) => {
 
 /**
  * GET /sessions/:id
- * Retrieve session details, full history, and accumulated total cost.
+ * Retrieve session details, active context history, and accumulated total cost for current iteration.
  */
 router.get('/sessions/:id', async (req, res, next) => {
   try {
@@ -71,14 +79,39 @@ router.get('/sessions/:id', async (req, res, next) => {
 });
 
 /**
+ * POST /sessions/:id/reset
+ * Reset chat session context. ID remains the same, active history and cost reset to 0.
+ */
+router.post('/sessions/:id/reset', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    if (!id || typeof id !== 'string' || id.trim() === '') {
+      return res.status(400).json({
+        error: 'ValidationError',
+        message: 'Session ID is required.',
+      });
+    }
+
+    const updatedSession = await sessionService.resetSession(id);
+    res.json({
+      message: 'Session context reset successfully.',
+      session: updatedSession,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
  * POST /sessions/:id/messages
  * Send a user message to the session, obtain model response, token usage, and costs.
- * Body: { content: string }
+ * Body: { content: string, model?: string }
  */
 router.post('/sessions/:id/messages', async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { content } = req.body || {};
+    const { content, model } = req.body || {};
 
     if (!id || typeof id !== 'string' || id.trim() === '') {
       return res.status(400).json({
@@ -94,7 +127,22 @@ router.post('/sessions/:id/messages', async (req, res, next) => {
       });
     }
 
-    const result = await sessionService.sendMessage(id, content.trim());
+    if (model) {
+      if (typeof model !== 'string') {
+        return res.status(400).json({
+          error: 'ValidationError',
+          message: 'Field "model" must be a string.',
+        });
+      }
+      if (!pricingService.isModelSupported(model)) {
+        return res.status(400).json({
+          error: 'UnsupportedModelError',
+          message: `Model '${model}' is not supported. Supported models: ${pricingService.getSupportedModels().join(', ')}`,
+        });
+      }
+    }
+
+    const result = await sessionService.sendMessage(id, content.trim(), model);
     res.status(201).json(result);
   } catch (error) {
     next(error);
@@ -108,6 +156,7 @@ router.post('/sessions/:id/messages', async (req, res, next) => {
 router.get('/pricing', (req, res) => {
   res.json({
     unit: 'USD per 1,000,000 tokens',
+    supported_models: pricingService.getSupportedModels(),
     rates: pricingService.MODEL_RATES_PER_1M,
   });
 });

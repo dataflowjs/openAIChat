@@ -31,6 +31,16 @@ const MODEL_RATES_PER_1M = {
 const DEFAULT_FALLBACK_RATES = MODEL_RATES_PER_1M['gpt-4o-mini'];
 
 /**
+ * Checks if a model is supported in the pricing table
+ * @param {string} model 
+ * @returns {boolean}
+ */
+function isModelSupported(model) {
+  if (!model || typeof model !== 'string') return false;
+  return Object.prototype.hasOwnProperty.call(MODEL_RATES_PER_1M, model.trim());
+}
+
+/**
  * Calculates prompt cost, completion cost, and total cost based on token counts and model rates.
  *
  * @param {string} model - The model identifier (e.g., 'gpt-4o-mini')
@@ -64,4 +74,5 @@ module.exports = {
   MODEL_RATES_PER_1M,
   calculateCost,
   getSupportedModels,
+  isModelSupported,
 };

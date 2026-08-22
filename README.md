@@ -1,6 +1,6 @@
 # OpenAI Chat Sessions API (Node.js & Express)
 
-REST API backend-сервіс для керування окремими чат-сесіями з OpenAI. Сервіс зберігає історію діалогів у базі даних (SQLite), передає контекст попередніх повідомлень моделі, фіксує використання токенів та автоматично підраховує накопичену вартість сесії.
+REST API backend-сервіс для керування окремими чат-сесіями з OpenAI. Сервіс зберігає історію діалогів у базі даних (SQLite), передає контекст попередніх повідомлень моделі, підтримує динамічний вибір моделі на рівні повідомлення, очищення контексту (Reset) зі збереженням ID сесії, фіксує використання токенів та автоматично підраховує накопичену вартість активного контексту.
 
 ---
 
@@ -64,8 +64,7 @@ npm test
 ### Формула розрахунку:
 $$\text{Total Cost} = \left(\frac{\text{Prompt Tokens}}{1\,000\,000} \times \text{Input Rate}\right) + \left(\frac{\text{Completion Tokens}}{1\,000\,000} \times \text{Output Rate}\right)$$
 
-> **Примітка щодо додаткових категорій токенів:**
-> OpenAI SDK у деяких відповідях повертає додаткові поля деталізації (наприклад, `cached_tokens`, `reasoning_tokens`). У поточному релізі розрахунок вартості базується на загальних агрегованих показниках `prompt_tokens` та `completion_tokens`.
+Кожне повідомлення розраховується за ставкою саме тієї моделі, яка була використана при запиті.
 
 ---
 
@@ -92,28 +91,39 @@ curl -X POST http://localhost:3000/sessions \
   "title": "Мій перший чат",
   "model": "gpt-4o-mini",
   "system_prompt": "Ти корисний та лаконічний асистент.",
+  "context_iteration": 1,
   "total_prompt_tokens": 0,
   "total_completion_tokens": 0,
   "total_tokens": 0,
   "total_cost": 0,
-  "created_at": "2026-08-19 16:45:00",
-  "updated_at": "2026-08-19 16:45:00"
+  "created_at": "2026-08-22 09:15:00",
+  "updated_at": "2026-08-22 09:15:00"
 }
 ```
 
 ---
 
-### 2. Відправлення повідомлення у сесію
+### 2. Відправлення повідомлення у сесію (з опцією вибору моделі)
 `POST /sessions/:id/messages`
 
-Сервіс автоматично підвантажує всю попередню історію сесії, передає її моделі та повертає згенеровану відповідь із підрахунком витрат.
+Сервіс автоматично підвантажує активну історію поточної ітерації сесії, передає її моделі та повертає згенеровану відповідь із підрахунком витрат відповідно до обраної моделі.
 
-**Запит:**
+**Запит (використання дефолтної моделі):**
 ```bash
 curl -X POST http://localhost:3000/sessions/e6f47761-0080-4ad3-9d29-6e3e57143ea6/messages \
   -H "Content-Type: application/json" \
   -d '{
     "content": "Привіт! Назви 3 основні переваги Node.js."
+  }'
+```
+
+**Запит (з динамічною зміною моделі на `gpt-4o`):**
+```bash
+curl -X POST http://localhost:3000/sessions/e6f47761-0080-4ad3-9d29-6e3e57143ea6/messages \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": "Проаналізуй першу перевагу більш детально.",
+    "model": "gpt-4o"
   }'
 ```
 
@@ -123,76 +133,74 @@ curl -X POST http://localhost:3000/sessions/e6f47761-0080-4ad3-9d29-6e3e57143ea6
   "message": {
     "id": "7b0fa447-920f-4886-9a25-e51c89f5bc3a",
     "session_id": "e6f47761-0080-4ad3-9d29-6e3e57143ea6",
+    "context_iteration": 1,
+    "model": "gpt-4o",
     "role": "assistant",
-    "content": "1. Асинхронність та неблокуючий I/O...\n2. Єдина мова (JavaScript) для клієнта і сервера...\n3. Величезна екосистема NPM...",
-    "created_at": "2026-08-19T16:45:30.123Z"
+    "content": "1. Асинхронність та неблокуючий I/O...",
+    "created_at": "2026-08-22T09:17:30.123Z"
   },
   "usage": {
-    "prompt_tokens": 28,
-    "completion_tokens": 64,
-    "total_tokens": 92,
-    "cost": 0.0000426,
-    "prompt_cost": 0.0000042,
-    "completion_cost": 0.0000384
+    "model": "gpt-4o",
+    "prompt_tokens": 40,
+    "completion_tokens": 20,
+    "total_tokens": 60,
+    "cost": 0.0003,
+    "prompt_cost": 0.0001,
+    "completion_cost": 0.0002
   },
   "session_totals": {
-    "total_prompt_tokens": 28,
-    "total_completion_tokens": 64,
-    "total_tokens": 92,
-    "total_cost": 0.0000426
+    "context_iteration": 1,
+    "total_prompt_tokens": 40,
+    "total_completion_tokens": 20,
+    "total_tokens": 60,
+    "total_cost": 0.0003
   }
 }
 ```
 
 ---
 
-### 3. Отримання сесії, повної історії та накопиченої вартості
-`GET /sessions/:id`
+### 3. Очищення контексту сесії (Reset)
+`POST /sessions/:id/reset`
+
+* Session ID залишається незмінним.
+* Активний лічильник вартості (`total_cost`) та токенів скидається до 0.
+* Наступне повідомлення почнеться з чистого контексту.
+* Повідомлення попереднього контексту ізолюються та маркуються попередньою ітерацією (`context_iteration`), зберігаючи аудит-слід.
 
 **Запит:**
 ```bash
-curl http://localhost:3000/sessions/e6f47761-0080-4ad3-9d29-6e3e57143ea6
+curl -X POST http://localhost:3000/sessions/e6f47761-0080-4ad3-9d29-6e3e57143ea6/reset
 ```
 
 **Приклад відповіді (200 OK):**
 ```json
 {
-  "id": "e6f47761-0080-4ad3-9d29-6e3e57143ea6",
-  "title": "Мій перший чат",
-  "model": "gpt-4o-mini",
-  "system_prompt": "Ти корисний та лаконічний асистент.",
-  "total_prompt_tokens": 28,
-  "total_completion_tokens": 64,
-  "total_tokens": 92,
-  "total_cost": 0.0000426,
-  "created_at": "2026-08-19 16:45:00",
-  "updated_at": "2026-08-19 16:45:30",
-  "messages_count": 2,
-  "messages": [
-    {
-      "id": "1b08f4c0-29c8-4770-8b17-eefbf97825d1",
-      "session_id": "e6f47761-0080-4ad3-9d29-6e3e57143ea6",
-      "role": "user",
-      "content": "Привіт! Назви 3 основні переваги Node.js.",
-      "prompt_tokens": 0,
-      "completion_tokens": 0,
-      "total_tokens": 0,
-      "cost": 0,
-      "created_at": "2026-08-19 16:45:28"
-    },
-    {
-      "id": "7b0fa447-920f-4886-9a25-e51c89f5bc3a",
-      "session_id": "e6f47761-0080-4ad3-9d29-6e3e57143ea6",
-      "role": "assistant",
-      "content": "1. Асинхронність та неблокуючий I/O...",
-      "prompt_tokens": 28,
-      "completion_tokens": 64,
-      "total_tokens": 92,
-      "cost": 0.0000426,
-      "created_at": "2026-08-19 16:45:30"
-    }
-  ]
+  "message": "Session context reset successfully.",
+  "session": {
+    "id": "e6f47761-0080-4ad3-9d29-6e3e57143ea6",
+    "title": "Мій перший чат",
+    "model": "gpt-4o-mini",
+    "system_prompt": "Ти корисний та лаконічний асистент.",
+    "context_iteration": 2,
+    "total_prompt_tokens": 0,
+    "total_completion_tokens": 0,
+    "total_tokens": 0,
+    "total_cost": 0,
+    "messages_count": 0,
+    "messages": []
+  }
 }
+```
+
+---
+
+### 4. Отримання активної історії сесії
+`GET /sessions/:id`
+
+**Запит:**
+```bash
+curl http://localhost:3000/sessions/e6f47761-0080-4ad3-9d29-6e3e57143ea6
 ```
 
 Також файл із готовими запитами для IDE доступний у [requests.http](requests.http).
@@ -207,6 +215,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   title TEXT,
   model TEXT NOT NULL,
   system_prompt TEXT,
+  context_iteration INTEGER DEFAULT 1,
   total_prompt_tokens INTEGER DEFAULT 0,
   total_completion_tokens INTEGER DEFAULT 0,
   total_tokens INTEGER DEFAULT 0,
@@ -218,6 +227,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
+  context_iteration INTEGER DEFAULT 1,
+  model TEXT,
   role TEXT NOT NULL,
   content TEXT NOT NULL,
   prompt_tokens INTEGER DEFAULT 0,
@@ -228,14 +239,14 @@ CREATE TABLE IF NOT EXISTS messages (
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_messages_session_created 
-ON messages(session_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_messages_session_iteration_created 
+ON messages(session_id, context_iteration, created_at ASC);
 ```
 
 ---
 
-## ⚠️ Відомі обмеження та що свідомо залишено поза scope через таймбокс
-1. **Server-Sent Events (Streaming):** Використовується синхронний блокуючий HTTP-запит без посимвольного стрімінгу відповіді (`stream: true`).
-2. **Аутентифікація та авторизація користувачів (JWT/Auth):** Сесії ідентифікуються виключно за унікальним `session_id` (UUID).
-3. **Автоматичне стискання/саммаризація контексту (Context Compaction):** Передається повна історія повідомлень сесії. Для дуже довгих діалогів (100+ повідомлень) у продакшені варто додати sliding window або генерацію summary.
-4. **Rate-limiter для клієнтів:** Відсутній вбудований rate-limiter на рівні Express (наприклад, `express-rate-limit`).
+## 💡 Рішення щодо Reset та Pricing
+1. **Збереження попередніх повідомлень (Soft-reset via `context_iteration`):**
+   Ми обрали архітектурне рішення не видаляти фізично старі репліки через `DELETE`, а маркувати їх ітерацією контексту (`context_iteration`). Це захищає від випадкової втрати даних користувача, зберігає історію аудиту та білінгу, водночас гарантуючи, що в активний контекст запитів OpenAI та вибірку `GET /sessions/:id` потрапляють виключно повідомлення поточної ітерації, а вартість починається строго з 0.
+2. **Model-Specific Pricing Override:**
+   Параметр `model` у `POST /messages` валідується за білим списком підтримуваних моделей (`gpt-4o-mini`, `gpt-4o`, `gpt-4-turbo`, `gpt-3.5-turbo`). Вартість кожного запиту вираховується індивідуально за тарифом фактично використаної моделі та накопичується в активний баланс сесії.

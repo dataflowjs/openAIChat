@@ -3,12 +3,12 @@ GET http://localhost:3000/health
 
 ###
 
-### 1. Pricing Rates
+### 1. Pricing Rates & Supported Models
 GET http://localhost:3000/pricing
 
 ###
 
-### 2. Create a new chat session
+### 2. Create a new chat session (Default Model: gpt-4o-mini)
 # @name createSession
 POST http://localhost:3000/sessions
 Content-Type: application/json
@@ -21,7 +21,7 @@ Content-Type: application/json
 
 ###
 
-### 3. Send first user message
+### 3. Send message using default session model
 @sessionId = {{createSession.response.body.id}}
 POST http://localhost:3000/sessions/{{sessionId}}/messages
 Content-Type: application/json
@@ -32,15 +32,36 @@ Content-Type: application/json
 
 ###
 
-### 4. Send follow-up message (testing context retention)
+### 4. Send message with specific MODEL OVERRIDE (e.g., gpt-4o)
 POST http://localhost:3000/sessions/{{sessionId}}/messages
 Content-Type: application/json
 
 {
-  "content": "Поясни детальніше першу перевагу, яку ти щойно назвав."
+  "content": "Проаналізуй першу перевагу більш глибоко.",
+  "model": "gpt-4o"
 }
 
 ###
 
-### 5. Get Session details with complete history and total accumulated cost
+### 5. Get Session details with active history and accumulated cost
+GET http://localhost:3000/sessions/{{sessionId}}
+
+###
+
+### 6. RESET Session context (Session ID stays the same, cost resets to 0, history is refreshed)
+POST http://localhost:3000/sessions/{{sessionId}}/reset
+
+###
+
+### 7. Send new message after reset (Fresh context)
+POST http://localhost:3000/sessions/{{sessionId}}/messages
+Content-Type: application/json
+
+{
+  "content": "Починаємо нову тему. Що таке Docker?"
+}
+
+###
+
+### 8. Verify active history contains only post-reset messages and cost starts from 0
 GET http://localhost:3000/sessions/{{sessionId}}

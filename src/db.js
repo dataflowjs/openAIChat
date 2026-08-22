@@ -40,7 +40,7 @@ function initDatabase(dbFilePath) {
 }
 
 /**
- * Creates database tables for sessions and messages
+ * Creates database tables for sessions and messages with support for context iterations (reset)
  */
 function createTables() {
   return new Promise((resolve, reject) => {
@@ -52,6 +52,7 @@ function createTables() {
           title TEXT,
           model TEXT NOT NULL,
           system_prompt TEXT,
+          context_iteration INTEGER DEFAULT 1,
           total_prompt_tokens INTEGER DEFAULT 0,
           total_completion_tokens INTEGER DEFAULT 0,
           total_tokens INTEGER DEFAULT 0,
@@ -68,6 +69,8 @@ function createTables() {
         CREATE TABLE IF NOT EXISTS messages (
           id TEXT PRIMARY KEY,
           session_id TEXT NOT NULL,
+          context_iteration INTEGER DEFAULT 1,
+          model TEXT,
           role TEXT NOT NULL,
           content TEXT NOT NULL,
           prompt_tokens INTEGER DEFAULT 0,
@@ -81,10 +84,10 @@ function createTables() {
         if (err) return reject(err);
       });
 
-      // Index on session_id and created_at for fast retrieval of dialog history
+      // Index on session_id, context_iteration and created_at for fast retrieval of active dialog history
       db.run(`
-        CREATE INDEX IF NOT EXISTS idx_messages_session_created 
-        ON messages(session_id, created_at ASC)
+        CREATE INDEX IF NOT EXISTS idx_messages_session_iteration_created 
+        ON messages(session_id, context_iteration, created_at ASC)
       `, (err) => {
         if (err) return reject(err);
         resolve();
