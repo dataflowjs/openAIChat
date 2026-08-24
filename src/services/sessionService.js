@@ -28,6 +28,19 @@ async function createSession({ model, title, system_prompt } = {}) {
 }
 
 /**
+ * Retrieves all sessions sorted by latest update.
+ * @returns {Promise<Array<Object>>}
+ */
+async function getAllSessions() {
+  const sessions = await db.all(
+    `SELECT id, title, model, system_prompt, context_iteration, total_prompt_tokens, total_completion_tokens, total_tokens, total_cost, created_at, updated_at
+     FROM sessions
+     ORDER BY updated_at DESC`
+  );
+  return sessions || [];
+}
+
+/**
  * Retrieves a session by ID with its summary statistics.
  * 
  * @param {string} sessionId
@@ -245,6 +258,7 @@ async function sendMessage(sessionId, userContent, overrideModel = null) {
 
 module.exports = {
   createSession,
+  getAllSessions,
   getSessionById,
   getSessionWithHistory,
   resetSession,

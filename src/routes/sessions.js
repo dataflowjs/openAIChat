@@ -4,6 +4,19 @@ const sessionService = require('../services/sessionService');
 const pricingService = require('../services/pricingService');
 
 /**
+ * GET /sessions
+ * List all sessions (for UI sidebar & navigation)
+ */
+router.get('/sessions', async (req, res, next) => {
+  try {
+    const sessions = await sessionService.getAllSessions();
+    res.json(sessions);
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
  * POST /sessions
  * Create a new chat session.
  * Body: { model?: string, title?: string, system_prompt?: string }

@@ -1,13 +1,23 @@
-# OpenAI Chat Sessions API (Node.js & Express)
+# OpenAI Chat Sessions & Cost Tracker (Node.js & Express + Web Chat UI)
 
-REST API backend-сервіс для керування окремими чат-сесіями з OpenAI. Сервіс зберігає історію діалогів у базі даних (SQLite), передає контекст попередніх повідомлень моделі, підтримує динамічний вибір моделі на рівні повідомлення, очищення контексту (Reset) зі збереженням ID сесії, фіксує використання токенів та автоматично підраховує накопичену вартість активного контексту.
+Повноцінний backend-сервіс та інтерактивний Web UI для ведення окремих чат-сесій з OpenAI. Сервіс зберігає історію діалогів у SQLite, ізолює контекст, підтримує динамічну зміну моделі для кожного окремого повідомлення, soft-reset контексту та live-калькулятор токенів і накопиченої вартості ($).
+
+---
+
+## 🎨 Що зроблено в межах Creative Challenge (Interactive Web Chat UI)
+Вбудований повнофункціональний веб-інтерфейс (Single-Page App на базі Tailwind CSS та FontAwesome без зовнішніх важких фреймворків), який роздається безпосередньо з Express:
+* 📂 **Керування сесіями в Sidebar:** створення нових сесій із персональним `system_prompt` та вибором дефолтної моделі, перегляд списку сесій із live-відображенням вартості кожної.
+* 💬 **Інтерактивний чат:** підтримка багаторядкових повідомлень (`Shift+Enter`), відправка за `Enter`, індикатор очікування відповіді моделі.
+* ⚡ **Динамічний вибір моделі на льоту:** можливість прямо у формі вводу обрати іншу модель (`gpt-4o-mini`, `gpt-4o`, `gpt-4-turbo`, `gpt-3.5-turbo`) для конкретного запиту.
+* 📊 **Live Cost & Token Tracker:** панель у верхній частині екрана відображає сумарні токени (in/out) та точну накопичену вартість сесії в USD з точністю до 6 знаків.
+* 🔄 **One-Click Context Reset:** кнопка скидання контексту сесії (Session ID зберігається, лічильник вартості починається з $0.00, попередня історія безпечно архівується в БД під попередньою ітерацією).
 
 ---
 
 ## 🛠 Технологічний стек
-* **Runtime:** Node.js (v18+)
-* **Framework:** Express.js
-* **База даних:** SQLite3 (з підтримкою foreign keys та індексацією для швидкого пошуку діалогів)
+* **Backend:** Node.js (v18+), Express.js
+* **Frontend:** HTML5, Tailwind CSS (CDN), FontAwesome, Vanilla JS (SPA)
+* **База даних:** SQLite3 (з підтримкою foreign keys, індексацією `idx_messages_session_iteration_created`)
 * **LLM SDK:** Офіційний `openai` Node.js SDK
 * **Тестування:** Вбудований Node.js Test Runner (`node:test`, `node:assert`)
 
@@ -33,17 +43,13 @@ DATABASE_PATH=./data/chat_sessions.db
 DEFAULT_MODEL=gpt-4o-mini
 ```
 
-### 3. Запуск сервісу
-* **Звичайний запуск:**
-  ```bash
-  npm start
-  ```
-* **Режим розробки (watch mode):**
-  ```bash
-  npm run dev
-  ```
+### 3. Запуск сервісу та відкриття Web UI
+```bash
+npm start
+```
+Відкрийте у вашому браузері: **[http://localhost:3000](http://localhost:3000)**
 
-### 4. Запуск тестів
+### 4. Запуск автоматичних тестів
 ```bash
 npm test
 ```
@@ -68,142 +74,17 @@ $$\text{Total Cost} = \left(\frac{\text{Prompt Tokens}}{1\,000\,000} \times \tex
 
 ---
 
-## 📡 REST API Документація та приклади (cURL)
+## 📡 REST API Документація
 
-### 1. Створення нової сесії
-`POST /sessions`
+* `GET /sessions` — список усіх сесій для навігації.
+* `POST /sessions` — створення нової сесії (`{ model, title, system_prompt }`).
+* `GET /sessions/:id` — отримання активної історії поточної ітерації сесії та накопиченої вартості.
+* `POST /sessions/:id/messages` — відправка повідомлення (`{ content, model? }`).
+* `POST /sessions/:id/reset` — очищення активного контексту сесії (вартість = 0, ID незмінний).
+* `GET /pricing` — довідник підтримуваних моделей і тарифів.
+* `GET /health` — статус працездатності сервера.
 
-**Запит:**
-```bash
-curl -X POST http://localhost:3000/sessions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "gpt-4o-mini",
-    "title": "Мій перший чат",
-    "system_prompt": "Ти корисний та лаконічний асистент."
-  }'
-```
-
-**Приклад відповіді (201 Created):**
-```json
-{
-  "id": "e6f47761-0080-4ad3-9d29-6e3e57143ea6",
-  "title": "Мій перший чат",
-  "model": "gpt-4o-mini",
-  "system_prompt": "Ти корисний та лаконічний асистент.",
-  "context_iteration": 1,
-  "total_prompt_tokens": 0,
-  "total_completion_tokens": 0,
-  "total_tokens": 0,
-  "total_cost": 0,
-  "created_at": "2026-08-22 09:15:00",
-  "updated_at": "2026-08-22 09:15:00"
-}
-```
-
----
-
-### 2. Відправлення повідомлення у сесію (з опцією вибору моделі)
-`POST /sessions/:id/messages`
-
-Сервіс автоматично підвантажує активну історію поточної ітерації сесії, передає її моделі та повертає згенеровану відповідь із підрахунком витрат відповідно до обраної моделі.
-
-**Запит (використання дефолтної моделі):**
-```bash
-curl -X POST http://localhost:3000/sessions/e6f47761-0080-4ad3-9d29-6e3e57143ea6/messages \
-  -H "Content-Type: application/json" \
-  -d '{
-    "content": "Привіт! Назви 3 основні переваги Node.js."
-  }'
-```
-
-**Запит (з динамічною зміною моделі на `gpt-4o`):**
-```bash
-curl -X POST http://localhost:3000/sessions/e6f47761-0080-4ad3-9d29-6e3e57143ea6/messages \
-  -H "Content-Type: application/json" \
-  -d '{
-    "content": "Проаналізуй першу перевагу більш детально.",
-    "model": "gpt-4o"
-  }'
-```
-
-**Приклад відповіді (201 Created):**
-```json
-{
-  "message": {
-    "id": "7b0fa447-920f-4886-9a25-e51c89f5bc3a",
-    "session_id": "e6f47761-0080-4ad3-9d29-6e3e57143ea6",
-    "context_iteration": 1,
-    "model": "gpt-4o",
-    "role": "assistant",
-    "content": "1. Асинхронність та неблокуючий I/O...",
-    "created_at": "2026-08-22T09:17:30.123Z"
-  },
-  "usage": {
-    "model": "gpt-4o",
-    "prompt_tokens": 40,
-    "completion_tokens": 20,
-    "total_tokens": 60,
-    "cost": 0.0003,
-    "prompt_cost": 0.0001,
-    "completion_cost": 0.0002
-  },
-  "session_totals": {
-    "context_iteration": 1,
-    "total_prompt_tokens": 40,
-    "total_completion_tokens": 20,
-    "total_tokens": 60,
-    "total_cost": 0.0003
-  }
-}
-```
-
----
-
-### 3. Очищення контексту сесії (Reset)
-`POST /sessions/:id/reset`
-
-* Session ID залишається незмінним.
-* Активний лічильник вартості (`total_cost`) та токенів скидається до 0.
-* Наступне повідомлення почнеться з чистого контексту.
-* Повідомлення попереднього контексту ізолюються та маркуються попередньою ітерацією (`context_iteration`), зберігаючи аудит-слід.
-
-**Запит:**
-```bash
-curl -X POST http://localhost:3000/sessions/e6f47761-0080-4ad3-9d29-6e3e57143ea6/reset
-```
-
-**Приклад відповіді (200 OK):**
-```json
-{
-  "message": "Session context reset successfully.",
-  "session": {
-    "id": "e6f47761-0080-4ad3-9d29-6e3e57143ea6",
-    "title": "Мій перший чат",
-    "model": "gpt-4o-mini",
-    "system_prompt": "Ти корисний та лаконічний асистент.",
-    "context_iteration": 2,
-    "total_prompt_tokens": 0,
-    "total_completion_tokens": 0,
-    "total_tokens": 0,
-    "total_cost": 0,
-    "messages_count": 0,
-    "messages": []
-  }
-}
-```
-
----
-
-### 4. Отримання активної історії сесії
-`GET /sessions/:id`
-
-**Запит:**
-```bash
-curl http://localhost:3000/sessions/e6f47761-0080-4ad3-9d29-6e3e57143ea6
-```
-
-Також файл із готовими запитами для IDE доступний у [requests.http](requests.http).
+Файл із готовими HTTP-запитами для IDE доступний у [requests.http](requests.http).
 
 ---
 
@@ -242,11 +123,3 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_session_iteration_created 
 ON messages(session_id, context_iteration, created_at ASC);
 ```
-
----
-
-## 💡 Рішення щодо Reset та Pricing
-1. **Збереження попередніх повідомлень (Soft-reset via `context_iteration`):**
-   Ми обрали архітектурне рішення не видаляти фізично старі репліки через `DELETE`, а маркувати їх ітерацією контексту (`context_iteration`). Це захищає від випадкової втрати даних користувача, зберігає історію аудиту та білінгу, водночас гарантуючи, що в активний контекст запитів OpenAI та вибірку `GET /sessions/:id` потрапляють виключно повідомлення поточної ітерації, а вартість починається строго з 0.
-2. **Model-Specific Pricing Override:**
-   Параметр `model` у `POST /messages` валідується за білим списком підтримуваних моделей (`gpt-4o-mini`, `gpt-4o`, `gpt-4-turbo`, `gpt-3.5-turbo`). Вартість кожного запиту вираховується індивідуально за тарифом фактично використаної моделі та накопичується в активний баланс сесії.

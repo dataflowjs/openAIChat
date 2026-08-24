@@ -1,4 +1,5 @@
 const express = require('express');
+const path = require('path');
 const sessionRouter = require('./routes/sessions');
 
 /**
@@ -10,6 +11,9 @@ function createApp() {
   // Parse JSON payloads
   app.use(express.json());
 
+  // Serve static files from public/ folder (Interactive Web Chat UI)
+  app.use(express.static(path.join(__dirname, '../public')));
+
   // Healthcheck / status
   app.get('/health', (req, res) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });
@@ -18,7 +22,7 @@ function createApp() {
   // Mount API routes
   app.use('/', sessionRouter);
 
-  // 404 Handler for undefined routes
+  // 404 Handler for undefined API routes
   app.use((req, res) => {
     res.status(404).json({
       error: 'NotFound',
